@@ -8,7 +8,7 @@ from numpy.lib.arraysetops import isin
 from omegaconf import ListConfig
 from torch.utils.data import Dataset
 
-from src.utils.misc import occ_to_binary_label, sample_occ_points, sample_point_cloud
+from src.utils.misc import occ_to_binary_label, sample_occ_points, sample_point_cloud, prepare_pnm_paths
 from src.utils.transform import Rotation
 
 
@@ -30,6 +30,26 @@ class GeoArtDatasetV0(Dataset):
             self.path_list = glob.glob(
                 os.path.join(opt["data_dir"], opt["data_path"], "scenes", "*.npz")
             )
+
+        # PartNet-Mobility occupancy index mapping.
+        self.path_list, self.pnm_occ_indices, skipped = (
+            prepare_pnm_paths(self.path_list)
+        )
+
+        if self.pnm_occ_indices or skipped:
+            reason_counts = {}
+            for _, reason in skipped:
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+
+            print(
+                f"[GeoArtDatasetV0] PartNetMobility: "
+                f"{len(self.pnm_occ_indices)} kept, "
+                f"{len(skipped)} filtered, "
+                f"reasons={reason_counts}"
+            )
+
+            for path, reason in skipped[:5]:
+                print(f"  Filtered: {path} ({reason})")
 
         if opt.get("num_data"):
             random.shuffle(self.path_list)
@@ -59,11 +79,21 @@ class GeoArtDatasetV0(Dataset):
         screw_moment = data["screw_moment"]
         joint_type = data["joint_type"]
         joint_index = data["joint_index"]
+
+        # PartNet-Mobility: map PyBullet link index to occupancy index.
+        if self.path_list[index] in self.pnm_occ_indices:
+            occ_index = self.pnm_occ_indices[self.path_list[index]]
+
+            occ_label, seg_label = occ_to_binary_label(
+                data["start_occ_list"], occ_index
+            )
         # shape2motion's 0 joint start from base object
-        if "Shape2Motion" in self.path_list[index]:
+        elif "Shape2Motion" in self.path_list[index]:
             occ_label, seg_label = occ_to_binary_label(
                 data["start_occ_list"], joint_index + 1
             )
+
+        # Original synthetic dataset and other datasets.
         else:
             if "syn" in self.path_list[index]:
                 joint_index = 1

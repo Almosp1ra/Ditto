@@ -495,7 +495,7 @@ class GeoArtModelV0(pl.LightningModule):
                 if isinstance(v, torch.Tensor):
                     v = v.cpu().numpy()
                 results_all["geo"][k].append(v)
-            for k, v in result["articulation"].items():
+            for k, v in result.get("articulation", {}).items():
                 if v is None:
                     continue
                 for k2, v2 in v.items():

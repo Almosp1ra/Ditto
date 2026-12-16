@@ -55,6 +55,97 @@ def occ_to_binary_label(occ_list, idx):
     seg_label[occ_fore] = 1
     return occ_label, seg_label
 
+def get_pnm_occ_index(data):
+    """
+    Map the original PyBullet joint/link index to the
+    corresponding occupancy-list index.
+
+    Returns:
+        (occ_index, None) on success.
+        (None, reason) on failure.
+    """
+    joint_index = int(np.asarray(data["joint_index"]).item())
+
+    mesh_dict = data["start_mesh_pose_dict"].item()
+    mesh_keys = list(mesh_dict.keys())
+
+    occ_list = data["start_occ_list"]
+
+    # The occupancy list and mesh dictionary must have exactly the same ordering and number of elements.
+    if len(occ_list) != len(mesh_keys):
+        return None, "occupancy_mesh_count_mismatch"
+
+    # Find the mesh dictionary entry corresponding to the original PyBullet link index.
+    target_indices = []
+
+    for i, key in enumerate(mesh_keys):
+        key_parts = str(key).rsplit("_", 1)
+
+        if len(key_parts) != 2:
+            continue
+
+        try:
+            link_index = int(key_parts[-1])
+        except ValueError:
+            continue
+
+        if link_index == joint_index:
+            target_indices.append(i)
+
+    if len(target_indices) == 0:
+        return None, "target_link_missing"
+
+    if len(target_indices) > 1:
+        return None, "target_link_ambiguous"
+
+    return target_indices[0], None
+
+
+def prepare_pnm_paths(path_list):
+    """
+    Filter PartNet-Mobility samples without a valid target
+    occupancy entry, and build a path-to-occupancy-index map.
+
+    Other datasets are kept unchanged.
+
+    Returns:
+        valid_paths: filtered dataset paths
+        occ_indices: {path: occupancy_index}
+        skipped: [(path, reason), ...]
+    """
+    valid_paths = []
+    occ_indices = {}
+    skipped = []
+
+    for path in path_list:
+        path_parts = (
+            os.path.normpath(path)
+            .replace("\\", "/")
+            .split("/")
+        )
+
+        # Preserve all non-PartNet-Mobility datasets.
+        if "PartNetMobility" not in path_parts:
+            valid_paths.append(path)
+            continue
+
+        try:
+            with np.load(path, allow_pickle=True) as data:
+                occ_index, reason = get_pnm_occ_index(data)
+
+        except Exception as exc:
+            occ_index = None
+            reason = f"read_error:{type(exc).__name__}"
+
+        if occ_index is None:
+            skipped.append((path, reason))
+            continue
+
+        valid_paths.append(path)
+        occ_indices[path] = occ_index
+
+    return valid_paths, occ_indices, skipped
+
 
 def sample_occ_points(values, densities, num_points, MODE="weighted"):
     if MODE == "random":
@@ -126,6 +217,7 @@ def get_gt_mesh_from_data(sample, mesh_pose_dict=None):
     root_dir = os.path.abspath(
         os.path.join(__file__, os.path.pardir, os.path.pardir, os.path.pardir)
     )
+    root_dir = os.environ.get("DITTO_MESH_ROOT", root_dir)
     if mesh_pose_dict is None:
         start_mesh_pos_dict = np.load(sample["data_path"][0], allow_pickle=True)[
             "start_mesh_pose_dict"
@@ -146,7 +238,7 @@ def get_gt_mesh_from_data(sample, mesh_pose_dict=None):
                 mesh = trimesh.creation.box(extents=scale, transform=pose)
                 mesh.apply_transform(global_trans)
             else:
-                mesh = trimesh.load(os.path.join(root_dir, mesh_path))
+                mesh = as_mesh(trimesh.load(os.path.join(root_dir, mesh_path)))
                 mesh.apply_scale(scale)
                 mesh.apply_transform(pose)
                 mesh.apply_transform(global_trans)
